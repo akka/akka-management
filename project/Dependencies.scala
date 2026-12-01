@@ -22,7 +22,7 @@ object Dependencies {
   val ScalaTestPlusJUnitVersion = ScalaTestVersion + ".0"
 
   val AzureIdentityVersion = "1.19.0"
-  val AwsSdkVersion = "1.12.785"
+  val AwsSdkVersion = "1.12.797"
 
   val JacksonVersion = "2.21.8"
   val JacksonDatabindVersion = JacksonVersion
