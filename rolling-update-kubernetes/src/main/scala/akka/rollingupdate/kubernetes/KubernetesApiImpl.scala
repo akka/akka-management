@@ -65,6 +65,8 @@ import scala.util.control.NonFatal
   private val log = Logging(system, classOf[KubernetesApiImpl])
   private val http = Http()(system)
 
+  private val crSettings = settings.customResourceSettings
+
   private val scheme = if (settings.secure) "https" else "http"
 
   log.debug("kubernetes access namespace: {}. Secure: {}", namespace, settings.secure)
@@ -160,7 +162,7 @@ PUTs must contain resourceVersions. Response:
       crName: String,
       version: String,
       pods: immutable.Seq[PodCost]): Future[Either[PodCostResource, PodCostResource]] = {
-    val cr = PodCostCustomResource(Metadata(crName, Some(version)), Spec(pods))
+    val cr = podCostCustomResource(Metadata(crName, Some(version)), Spec(pods))
     for {
       entity <- Marshal(cr).to[RequestEntity]
       response <- {
@@ -307,9 +309,12 @@ PUTs must contain resourceVersions. Response:
   }
 
   private def pathForPodCostResource(crName: String): Uri.Path =
-    Uri.Path.Empty / "apis" / "akka.io" / "v1" / "namespaces" / namespace / "podcosts" / crName
+    Uri.Path.Empty / "apis" / crSettings.group / crSettings.version / "namespaces" / namespace / crSettings.plural / crName
       .replaceAll("[^\\d\\w\\-\\.]", "")
       .toLowerCase
+
+  private def podCostCustomResource(metadata: Metadata, spec: Spec): PodCostCustomResource =
+    PodCostCustomResource(metadata, spec, kind = crSettings.kind, apiVersion = crSettings.apiVersion)
 
   private def requestForPath(
       path: Uri.Path,
@@ -363,7 +368,7 @@ PUTs must contain resourceVersions. Response:
   }
 
   private def createPodCostResource(crName: String): Future[Option[PodCostResource]] = {
-    val cr = PodCostCustomResource(Metadata(crName, None), Spec(pods = Vector.empty))
+    val cr = podCostCustomResource(Metadata(crName, None), Spec(pods = Vector.empty))
     for {
       entity <- Marshal(cr).to[RequestEntity]
       response <- makeRequest(

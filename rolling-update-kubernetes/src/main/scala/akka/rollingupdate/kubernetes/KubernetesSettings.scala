@@ -7,6 +7,7 @@ package akka.rollingupdate.kubernetes
 import akka.annotation.InternalApi
 import com.typesafe.config.Config
 
+import java.util.Locale
 import scala.concurrent.duration._
 import scala.jdk.DurationConverters._
 
@@ -35,7 +36,10 @@ private[kubernetes] object KubernetesSettings {
     val customResourceSettings = new CustomResourceSettings(
       enabled = config.getBoolean("custom-resource.enabled"),
       crName = crName,
-      cleanupAfter = config.getDuration("custom-resource.cleanup-after").toScala
+      cleanupAfter = config.getDuration("custom-resource.cleanup-after").toScala,
+      apiVersion = config.getString("custom-resource.api-version"),
+      kind = config.getString("custom-resource.kind"),
+      configuredPlural = config.getString("custom-resource.plural")
     )
 
     new KubernetesSettings(
@@ -84,5 +88,23 @@ private[kubernetes] class KubernetesSettings(
 private[kubernetes] class CustomResourceSettings(
     val enabled: Boolean,
     val crName: Option[String],
-    val cleanupAfter: FiniteDuration
-)
+    val cleanupAfter: FiniteDuration,
+    val apiVersion: String = "akka.io/v1",
+    val kind: String = "PodCost",
+    configuredPlural: String = ""
+) {
+  private val ApiVersionPattern = "([^/]+)/([^/]+)".r
+
+  val (group: String, version: String) = apiVersion match {
+    case ApiVersionPattern(g, v) => (g, v)
+    case _ =>
+      throw new IllegalArgumentException(
+        s"akka.rollingupdate.kubernetes.custom-resource.api-version must be <group>/<version>, was [$apiVersion]")
+  }
+
+  require(kind.trim.nonEmpty, "akka.rollingupdate.kubernetes.custom-resource.kind must not be empty")
+
+  val plural: String =
+    if (configuredPlural.trim.isEmpty) kind.toLowerCase(Locale.ROOT) + "s"
+    else configuredPlural.trim
+}
