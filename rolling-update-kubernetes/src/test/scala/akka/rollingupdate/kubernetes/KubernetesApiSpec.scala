@@ -158,6 +158,69 @@ class KubernetesApiSpec
         .inScenario("replica")
         .whenScenarioStateIs(Scenario.STARTED))
 
+  "PodCost custom resource" should {
+
+    "use the configured apiVersion and kind" in {
+      val base = settings(podName1)
+      val customSettings = new KubernetesSettings(
+        apiCaPath = base.apiCaPath,
+        apiTokenPath = base.apiTokenPath,
+        apiServiceHost = base.apiServiceHost,
+        apiServicePort = base.apiServicePort,
+        apiTokenTtl = base.apiTokenTtl,
+        namespace = base.namespace,
+        namespacePath = base.namespacePath,
+        podName = base.podName,
+        secure = base.secure,
+        apiServiceRequestTimeout = base.apiServiceRequestTimeout,
+        customResourceSettings = new CustomResourceSettings(
+          enabled = true,
+          crName = None,
+          60.seconds,
+          apiVersion = "example.com/v2",
+          kind = "AppPodCost"),
+        revisionAnnotation = base.revisionAnnotation)
+
+      val api =
+        new KubernetesApiImpl(system, customSettings, namespace, () => Future.successful("apiToken"), None)
+
+      val path = urlEqualTo(s"/apis/example.com/v2/namespaces/$namespace/apppodcosts/my-system")
+      val resourceJson =
+        """{"apiVersion": "example.com/v2", "kind": "AppPodCost",
+          | "metadata": {"name": "my-system", "resourceVersion": "1"},
+          | "spec": {"pods": []}}""".stripMargin
+
+      stubFor(get(path).willReturn(aResponse().withStatus(404)))
+      stubFor(
+        WireMock
+          .post(path)
+          .withRequestBody(WireMock.matchingJsonPath("$.apiVersion", equalTo("example.com/v2")))
+          .withRequestBody(WireMock.matchingJsonPath("$.kind", equalTo("AppPodCost")))
+          .willReturn(
+            aResponse().withStatus(201).withHeader("Content-Type", "application/json").withBody(resourceJson)))
+
+      api.readOrCreatePodCostResource("my-system").futureValue.version should be("1")
+    }
+
+    "infer the plural from the kind unless configured" in {
+      def plural(configured: String): String =
+        new CustomResourceSettings(
+          enabled = true,
+          crName = None,
+          60.seconds,
+          kind = "PodCostPolicy",
+          configuredPlural = configured).plural
+
+      plural("") should be("podcostpolicys")
+      plural("podcostpolicies") should be("podcostpolicies")
+    }
+
+    "reject an apiVersion without a group" in {
+      an[IllegalArgumentException] should be thrownBy
+      new CustomResourceSettings(enabled = true, crName = None, 60.seconds, apiVersion = "v1")
+    }
+  }
+
   "Read revision from Kubernetes" should {
 
     "parse pod and replica response to get the revision" in {
