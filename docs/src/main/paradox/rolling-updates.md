@@ -183,7 +183,7 @@ akka.rollingupdate.kubernetes.custom-resource {
 
 The plural resource name is by default the lowercase `kind` followed by "s" (`apppodcosts` above). If your CRD uses
 a different plural name, set it with `akka.rollingupdate.kubernetes.custom-resource.plural`. If you change these
-settings, adjust the `group`, version and `names` in the CRD, and the `apiGroups` and `resources` in the RBAC rules below to match.
+settings, adjust the `metadata.name` (which must be `<plural>.<group>`), `group`, version and `names` in the CRD, and the `apiGroups` and `resources` in the RBAC rules below to match.
 
 The `PodCost` CRD:
 

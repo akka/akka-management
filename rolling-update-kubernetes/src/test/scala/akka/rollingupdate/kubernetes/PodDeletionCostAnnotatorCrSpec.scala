@@ -116,7 +116,8 @@ class PodDeletionCostAnnotatorCrSpec
       podName = podName,
       secure = false,
       apiServiceRequestTimeout = 2.seconds,
-      customResourceSettings = new CustomResourceSettings(enabled = false, crName = None, 60.seconds),
+      customResourceSettings =
+        KubernetesSettings(ConfigFactory.load().getConfig("akka.rollingupdate.kubernetes")).customResourceSettings,
       revisionAnnotation = "deployment.kubernetes.io/revision"
     )
   }

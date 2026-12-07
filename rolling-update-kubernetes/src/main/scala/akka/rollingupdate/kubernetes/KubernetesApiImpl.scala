@@ -35,6 +35,7 @@ import java.nio.file.Files
 import java.nio.file.Paths
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.KeyManager
 import javax.net.ssl.KeyManagerFactory
@@ -118,7 +119,7 @@ import scala.util.control.NonFatal
     val maxTries = 5
 
     def loop(tries: Int = 0): Future[PodCostResource] = {
-      log.debug("Trying to create PodCost {}", tries)
+      log.debug("Trying to create {} {}", crSettings.kind, tries)
       for {
         oldResource <- getPodCostResource(crName)
         lr <- oldResource match {
@@ -126,12 +127,14 @@ import scala.util.control.NonFatal
             log.debug("{} already exists. Returning {}", crName, found)
             Future.successful(found)
           case None =>
-            log.info("PodCost {} does not exist, creating", crName)
+            log.info("{} {} does not exist, creating", crSettings.kind, crName)
             createPodCostResource(crName).flatMap {
               case Some(created) => Future.successful(created)
               case None =>
                 if (tries < maxTries) loop(tries + 1)
-                else Future.failed(new PodCostException(s"Unable to create or read PodCost after $maxTries tries"))
+                else
+                  Future.failed(
+                    new PodCostException(s"Unable to create or read ${crSettings.kind} after $maxTries tries"))
             }
         }
       } yield lr
@@ -162,14 +165,14 @@ PUTs must contain resourceVersions. Response:
       crName: String,
       version: String,
       pods: immutable.Seq[PodCost]): Future[Either[PodCostResource, PodCostResource]] = {
-    val cr = podCostCustomResource(Metadata(crName, Some(version)), Spec(pods))
+    val cr = podCostCustomResource(Metadata(resourceName(crName), Some(version)), Spec(pods))
     for {
       entity <- Marshal(cr).to[RequestEntity]
       response <- {
         log.debug("updating {} to {}", crName, cr)
         makeRequest(
           requestForPath(pathForPodCostResource(crName), method = HttpMethods.PUT, entity),
-          s"Timed out updating PodCost [$crName]. It is not known if the update happened"
+          s"Timed out updating ${crSettings.kind} [$crName]. It is not known if the update happened"
         )
       }
       result <- response.status match {
@@ -183,7 +186,7 @@ PUTs must contain resourceVersions. Response:
         case StatusCodes.Conflict =>
           getPodCostResource(crName).map {
             case None =>
-              throw new PodCostException(s"GET after PUT conflict did not return a PodCost [$crName]")
+              throw new PodCostException(s"GET after PUT conflict did not return a ${crSettings.kind} [$crName]")
             case Some(cr) =>
               log.debug("PodCostResource read after conflict: {}", cr)
               Left(cr)
@@ -195,7 +198,7 @@ PUTs must contain resourceVersions. Response:
             .to[String]
             .map(body =>
               throw new PodCostException(
-                s"PUT for PodCost [$crName] returned unexpected status code $unexpected. Body: $body"))
+                s"PUT for ${crSettings.kind} [$crName] returned unexpected status code $unexpected. Body: $body"))
       }
     } yield result
   }
@@ -249,15 +252,16 @@ PUTs must contain resourceVersions. Response:
     for {
       response <- makeRequest(
         requestForPath(pathForPodCostResource(crName), HttpMethods.DELETE),
-        s"Timed out removing PodCost [$crName]. It is not known if the remove happened")
+        s"Timed out removing ${crSettings.kind} [$crName]. It is not known if the remove happened"
+      )
 
       result <- response.status match {
         case StatusCodes.OK =>
-          log.debug("PodCost deleted [{}]", crName)
+          log.debug("{} deleted [{}]", crSettings.kind, crName)
           response.discardEntityBytes()
           Future.successful(Done)
         case StatusCodes.NotFound =>
-          log.debug("PodCost already deleted [{}]", crName)
+          log.debug("{} already deleted [{}]", crSettings.kind, crName)
           response.discardEntityBytes()
           Future.successful(Done) // already deleted
         case StatusCodes.Unauthorized =>
@@ -267,13 +271,14 @@ PUTs must contain resourceVersions. Response:
             .to[String]
             .map(body =>
               throw new PodCostException(
-                s"Unexpected status code when deleting PodCost. Status: $unexpected. Body: $body"))
+                s"Unexpected status code when deleting ${crSettings.kind}. Status: $unexpected. Body: $body"))
       }
     } yield result
   }
 
   private def getPodCostResource(crName: String): Future[Option[PodCostResource]] = {
-    val fResponse = makeRequest(requestForPath(pathForPodCostResource(crName)), s"Timed out reading PodCost [$crName]")
+    val fResponse =
+      makeRequest(requestForPath(pathForPodCostResource(crName)), s"Timed out reading ${crSettings.kind} [$crName]")
     for {
       response <- fResponse
       entity <- response.entity.toStrict(settings.bodyReadTimeout)
@@ -293,7 +298,8 @@ PUTs must contain resourceVersions. Response:
             .to[String]
             .map(body =>
               throw new PodCostException(
-                s"Unexpected response from API server when retrieving PodCost StatusCode: $unexpected. Body: $body"))
+                s"Unexpected response from API server when retrieving ${crSettings.kind} StatusCode: $unexpected. " +
+                s"${customResourceHint(crName)} Body: $body"))
       }
     } yield lr
   }
@@ -309,9 +315,15 @@ PUTs must contain resourceVersions. Response:
   }
 
   private def pathForPodCostResource(crName: String): Uri.Path =
-    Uri.Path.Empty / "apis" / crSettings.group / crSettings.version / "namespaces" / namespace / crSettings.plural / crName
-      .replaceAll("[^\\d\\w\\-\\.]", "")
-      .toLowerCase
+    Uri.Path.Empty / "apis" / crSettings.group / crSettings.version / "namespaces" / namespace / crSettings.plural / resourceName(
+      crName)
+
+  private def resourceName(crName: String): String =
+    crName.replaceAll("[^\\d\\w\\-\\.]", "").toLowerCase(Locale.ROOT)
+
+  private def customResourceHint(crName: String): String =
+    s"Path: [${pathForPodCostResource(crName)}]. Check that the CustomResourceDefinition matches the " +
+    "`akka.rollingupdate.kubernetes.custom-resource` settings api-version, kind and plural."
 
   private def podCostCustomResource(metadata: Metadata, spec: Spec): PodCostCustomResource =
     PodCostCustomResource(metadata, spec, kind = crSettings.kind, apiVersion = crSettings.apiVersion)
@@ -368,31 +380,33 @@ PUTs must contain resourceVersions. Response:
   }
 
   private def createPodCostResource(crName: String): Future[Option[PodCostResource]] = {
-    val cr = podCostCustomResource(Metadata(crName, None), Spec(pods = Vector.empty))
+    val cr = podCostCustomResource(Metadata(resourceName(crName), None), Spec(pods = Vector.empty))
     for {
       entity <- Marshal(cr).to[RequestEntity]
       response <- makeRequest(
         requestForPath(pathForPodCostResource(crName), HttpMethods.POST, entity = entity),
-        s"Timed out creating PodCost $crName")
+        s"Timed out creating ${crSettings.kind} $crName")
       responseEntity <- response.entity.toStrict(settings.bodyReadTimeout)
       resource <- response.status match {
         case StatusCodes.Created =>
-          log.debug("PodCost resource created")
+          log.debug("{} resource created", crSettings.kind)
           Unmarshal(responseEntity).to[PodCostCustomResource].map(cr => Some(toPodCostResource(cr)))
         case StatusCodes.Conflict =>
-          log.debug("creation of PodCost resource failed as already exists. Will attempt to read again")
+          log.debug("creation of {} resource failed as already exists. Will attempt to read again", crSettings.kind)
           entity.discardBytes()
           // someone else has created it
           Future.successful(None)
         case StatusCodes.Unauthorized =>
           handleUnauthorized(response)
         case unexpected =>
-          responseEntity
-            .toStrict(settings.bodyReadTimeout)
-            .flatMap(e => Unmarshal(e).to[String])
-            .map(body =>
-              throw new PodCostException(
-                s"Unexpected response from API server when creating PodCost StatusCode: $unexpected. Body: $body"))
+          responseEntity.toStrict(settings.bodyReadTimeout).flatMap(e => Unmarshal(e).to[String]).map { body =>
+            val message =
+              s"Unexpected response from API server when creating ${crSettings.kind} StatusCode: $unexpected. " +
+              s"${customResourceHint(crName)} Body: $body"
+            // the resource type is not known by the API server, retrying will not help
+            if (unexpected == StatusCodes.NotFound) throw new PodCostClientException(message)
+            else throw new PodCostException(message)
+          }
       }
     } yield resource
   }

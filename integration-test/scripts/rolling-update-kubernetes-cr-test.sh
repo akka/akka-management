@@ -46,7 +46,7 @@ max_tries=10
 try_count=0
 
 # Loop until all pods are included or the maximum number of tries is reached
-while true
+while [[ $try_count -lt $max_tries ]]
 do
   # Get the list of pods matching the namespace and app name, and are in the Running state
   pod_list=$(kubectl get pods -n $NAMESPACE | grep $APP_NAME | grep Running | awk '{ print $1 }' | sort)
@@ -68,13 +68,15 @@ do
     cr_pod_list=$(kubectl describe podcosts.akka.io $APP_NAME -n $NAMESPACE | grep "Pod Name" | awk '{print $3}' | sort -z)
 
     # Check if the annotation value is set or empty
-    if ["$pod_list" == "$cr_pod_list" ]
+    if [ "$pod_list" == "$cr_pod_list" ]
     then
       echo "Found expected pods in CR: $cr_pod_list"
     else
       echo "Didn't find expected pods in CR: $cr_pod_list"
     fi
   done
+
+  try_count=$((try_count + 1))
 
   # Wait for 10 seconds before trying again
   sleep 10

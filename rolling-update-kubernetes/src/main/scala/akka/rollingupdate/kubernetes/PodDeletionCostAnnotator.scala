@@ -51,7 +51,8 @@ import com.typesafe.config.Config
   import PodDeletionCostAnnotator._
 
   private val podName = settings.podName
-  private val resourceLogDescription = if (crName.isDefined) "PodCost CR" else "pod-deletion-cost annotation"
+  private val resourceLogDescription =
+    if (crName.isDefined) s"${settings.customResourceSettings.kind} CR" else "pod-deletion-cost annotation"
 
   private val cluster = Cluster(context.system)
 

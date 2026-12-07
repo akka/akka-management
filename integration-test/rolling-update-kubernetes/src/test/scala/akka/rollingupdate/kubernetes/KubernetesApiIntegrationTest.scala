@@ -62,7 +62,10 @@ class KubernetesApiIntegrationTest
     new CustomResourceSettings(
       enabled = true,
       crName = None,
-      cleanupAfter = 60.seconds
+      cleanupAfter = 60.seconds,
+      apiVersion = "akka.io/v1",
+      kind = "PodCost",
+      configuredPlural = ""
     ),
     revisionAnnotation = "deployment.kubernetes.io/revision"
   )
