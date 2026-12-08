@@ -14,6 +14,7 @@ import com.github.tomakehurst.wiremock.client.WireMock.{ aResponse, equalTo, get
 import com.github.tomakehurst.wiremock.client.MappingBuilder
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder
 import com.github.tomakehurst.wiremock.client.WireMock
+import com.github.tomakehurst.wiremock.matching.RequestPatternBuilder
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig
 import com.github.tomakehurst.wiremock.matching.EqualToPattern
 import com.github.tomakehurst.wiremock.stubbing.Scenario
@@ -83,7 +84,8 @@ class KubernetesApiSpec
       podName = podName,
       secure = false,
       apiServiceRequestTimeout = 2.seconds,
-      customResourceSettings = new CustomResourceSettings(enabled = false, crName = None, 60.seconds),
+      customResourceSettings =
+        KubernetesSettings(ConfigFactory.load().getConfig("akka.rollingupdate.kubernetes")).customResourceSettings,
       revisionAnnotation = "deployment.kubernetes.io/revision",
       insecureTokens = true
     )
@@ -157,6 +159,142 @@ class KubernetesApiSpec
         )
         .inScenario("replica")
         .whenScenarioStateIs(Scenario.STARTED))
+
+  private def configuredSettings(overrides: String): CustomResourceSettings =
+    KubernetesSettings(
+      ConfigFactory
+        .parseString(overrides)
+        .withFallback(ConfigFactory.load())
+        .getConfig("akka.rollingupdate.kubernetes")).customResourceSettings
+
+  private def apiWith(crSettings: CustomResourceSettings): KubernetesApiImpl = {
+    val base = settings(podName1)
+    val withCr = new KubernetesSettings(
+      apiCaPath = base.apiCaPath,
+      apiTokenPath = base.apiTokenPath,
+      apiServiceHost = base.apiServiceHost,
+      apiServicePort = base.apiServicePort,
+      apiTokenTtl = base.apiTokenTtl,
+      namespace = base.namespace,
+      namespacePath = base.namespacePath,
+      podName = base.podName,
+      secure = base.secure,
+      apiServiceRequestTimeout = base.apiServiceRequestTimeout,
+      customResourceSettings = crSettings,
+      revisionAnnotation = base.revisionAnnotation)
+    new KubernetesApiImpl(system, withCr, namespace, () => Future.successful("apiToken"), None)
+  }
+
+  private val customConfig =
+    """akka.rollingupdate.kubernetes.custom-resource {
+      |  enabled = on
+      |  api-version = "example.com/v2"
+      |  kind = "AppPodCostPolicy"
+      |  plural = "apppodcostpolicies"
+      |}""".stripMargin
+
+  private def resourceJson(apiVersion: String, kind: String, version: String): String =
+    s"""{"apiVersion": "$apiVersion", "kind": "$kind",
+       | "metadata": {"name": "my-system", "resourceVersion": "$version"},
+       | "spec": {"pods": []}}""".stripMargin
+
+  private def jsonResponse(status: Int, body: String) =
+    aResponse().withStatus(status).withHeader("Content-Type", "application/json").withBody(body)
+
+  private def verifyBody(request: RequestPatternBuilder, apiVersion: String, kind: String): Unit =
+    WireMock.verify(
+      request
+        .withRequestBody(WireMock.matchingJsonPath("$.apiVersion", equalTo(apiVersion)))
+        .withRequestBody(WireMock.matchingJsonPath("$.kind", equalTo(kind)))
+        .withRequestBody(WireMock.matchingJsonPath("$.metadata.name", equalTo("my-system"))))
+
+  "PodCost custom resource" should {
+
+    Seq(
+      ("default", "", "akka.io/v1", "PodCost", "akka.io/v1/namespaces/namespace-test/podcosts"),
+      (
+        "configured",
+        customConfig,
+        "example.com/v2",
+        "AppPodCostPolicy",
+        "example.com/v2/namespaces/namespace-test/apppodcostpolicies")
+    ).foreach {
+      case (description, config, apiVersion, kind, resourcePath) =>
+        s"create, read and update with the $description type" in {
+          val api = apiWith(configuredSettings(config))
+          val path = urlEqualTo(s"/apis/$resourcePath/my-system")
+
+          stubFor(get(path).willReturn(aResponse().withStatus(404)))
+          stubFor(WireMock.post(path).willReturn(jsonResponse(201, resourceJson(apiVersion, kind, "1"))))
+
+          // upper case to verify that path and body use the same name
+          api.readOrCreatePodCostResource("My-System").futureValue.version should be("1")
+          WireMock.verify(WireMock.getRequestedFor(path))
+          verifyBody(WireMock.postRequestedFor(path), apiVersion, kind)
+
+          stubFor(get(path).willReturn(jsonResponse(200, resourceJson(apiVersion, kind, "2"))))
+          stubFor(WireMock.put(path).willReturn(aResponse().withStatus(409)))
+          WireMock.resetAllRequests()
+
+          val result = api.updatePodCostResource("My-System", "1", Vector.empty).futureValue
+          result.left.map(_.version) should be(Left("2"))
+          verifyBody(WireMock.putRequestedFor(path), apiVersion, kind)
+          WireMock.verify(WireMock.getRequestedFor(path))
+        }
+    }
+
+    "fail with a retryable, descriptive error when the type is unknown to the API server" in {
+      stubFor(WireMock.any(WireMock.anyUrl()).willReturn(aResponse().withStatus(404)))
+
+      val failure =
+        apiWith(configuredSettings(customConfig)).readOrCreatePodCostResource("my-system").failed.futureValue
+
+      failure shouldBe a[PodCostException]
+      failure should not be a[PodCostClientException]
+      failure.getMessage should include("RBAC rules")
+      failure.getMessage should include("AppPodCostPolicy")
+      failure.getMessage should include("/apis/example.com/v2/namespaces/namespace-test/apppodcostpolicies/my-system")
+      failure.getMessage should include("akka.rollingupdate.kubernetes.custom-resource")
+    }
+
+    "read the type from configuration, with defaults from reference.conf" in {
+      val defaults = configuredSettings("")
+      (defaults.apiVersion, defaults.kind, defaults.plural) should be(("akka.io/v1", "PodCost", "podcosts"))
+
+      val custom = configuredSettings(customConfig)
+      (custom.group, custom.version, custom.kind, custom.plural) should be(
+        ("example.com", "v2", "AppPodCostPolicy", "apppodcostpolicies"))
+    }
+
+    "infer the plural from the kind unless configured" in {
+      configuredSettings("akka.rollingupdate.kubernetes.custom-resource.kind = AppPodCost").plural should be(
+        "apppodcosts")
+    }
+
+    "reject invalid values when enabled" in {
+      Seq(
+        "api-version" -> "v1",
+        "api-version" -> "Akka.io/v1",
+        "api-version" -> "akka.io /v1",
+        "api-version" -> "akka.io/ v1",
+        "api-version" -> "akka/v1",
+        "api-version" -> "akka.io/1",
+        "plural" -> "1costs",
+        "kind" -> "",
+        "kind" -> " PodCost",
+        "plural" -> "Pod_Costs"
+      ).foreach {
+        case (setting, value) =>
+          val config = s"""akka.rollingupdate.kubernetes.custom-resource.$setting = "$value" """
+          val failure = intercept[IllegalArgumentException] {
+            configuredSettings(s"$config\nakka.rollingupdate.kubernetes.custom-resource.enabled = on")
+          }
+          failure.getMessage should include(s"custom-resource.$setting ")
+          // not validated when the custom resource isn't used
+          configuredSettings(config)
+      }
+    }
+  }
 
   "Read revision from Kubernetes" should {
 

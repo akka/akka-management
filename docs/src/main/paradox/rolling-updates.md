@@ -171,6 +171,20 @@ Enable updates of custom resource with configuration:
 akka.rollingupdate.kubernetes.custom-resource.enabled = true
 ```
 
+The `apiVersion` and `kind` of the custom resource default to `akka.io/v1` and `PodCost`, and can be changed with
+configuration:
+
+```
+akka.rollingupdate.kubernetes.custom-resource {
+  api-version = "example.com/v1"
+  kind = "AppPodCost"
+}
+```
+
+The plural resource name is by default the lowercase `kind` followed by "s" (`apppodcosts` above). If your CRD uses
+a different plural name, set it with `akka.rollingupdate.kubernetes.custom-resource.plural`. If you change these
+settings, adjust the `metadata.name` (which must be `<plural>.<group>`), `group`, version and `names` in the CRD, and the `apiGroups` and `resources` in the RBAC rules below to match.
+
 The `PodCost` CRD:
 
 @@snip [pod-cost.yml](/rolling-update-kubernetes/pod-cost.yml) {}

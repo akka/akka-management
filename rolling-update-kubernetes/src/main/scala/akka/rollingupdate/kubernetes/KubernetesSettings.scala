@@ -7,6 +7,7 @@ package akka.rollingupdate.kubernetes
 import akka.annotation.InternalApi
 import com.typesafe.config.Config
 
+import java.util.Locale
 import scala.concurrent.duration._
 import scala.jdk.DurationConverters._
 
@@ -35,7 +36,10 @@ private[kubernetes] object KubernetesSettings {
     val customResourceSettings = new CustomResourceSettings(
       enabled = config.getBoolean("custom-resource.enabled"),
       crName = crName,
-      cleanupAfter = config.getDuration("custom-resource.cleanup-after").toScala
+      cleanupAfter = config.getDuration("custom-resource.cleanup-after").toScala,
+      apiVersion = config.getString("custom-resource.api-version"),
+      kind = config.getString("custom-resource.kind"),
+      configuredPlural = config.getString("custom-resource.plural")
     )
 
     new KubernetesSettings(
@@ -84,5 +88,47 @@ private[kubernetes] class KubernetesSettings(
 private[kubernetes] class CustomResourceSettings(
     val enabled: Boolean,
     val crName: Option[String],
-    val cleanupAfter: FiniteDuration
-)
+    val cleanupAfter: FiniteDuration,
+    val apiVersion: String,
+    val kind: String,
+    configuredPlural: String
+) {
+  val group: String = apiVersion.takeWhile(_ != '/')
+
+  val version: String = apiVersion.drop(group.length + 1)
+
+  val plural: String =
+    if (configuredPlural.trim.isEmpty) kind.toLowerCase(Locale.ROOT) + "s"
+    else configuredPlural
+
+  // only validated when used, so that an invalid value doesn't affect other users of KubernetesSettings
+  if (enabled) validate()
+
+  private def validate(): Unit = {
+    val label = "[a-z0-9]([-a-z0-9]*[a-z0-9])?"
+
+    def check(setting: String, value: String, valid: Boolean, expected: String): Unit =
+      if (!valid)
+        throw new IllegalArgumentException(
+          s"akka.rollingupdate.kubernetes.custom-resource.$setting must be $expected, was [$value]")
+
+    // DNS-1035 label, which unlike the labels of the group must start with a letter
+    def isDns1035Label(value: String): Boolean =
+      value.length <= 63 && value.matches("[a-z]([-a-z0-9]*[a-z0-9])?")
+
+    check(
+      "api-version",
+      apiVersion,
+      apiVersion.contains('/') && group.length <= 253 && group.matches(s"$label(\\.$label)+") && isDns1035Label(
+        version),
+      "<group>/<version>, with a lowercase DNS subdomain containing a dot as group and a DNS-1035 label as version"
+    )
+    check(
+      "kind",
+      kind,
+      kind.length <= 63 && kind.matches("[A-Za-z]([-A-Za-z0-9]*[A-Za-z0-9])?"),
+      "at most 63 letters, digits or '-', starting with a letter and not ending with '-'"
+    )
+    check("plural", plural, isDns1035Label(plural), "a DNS-1035 label")
+  }
+}

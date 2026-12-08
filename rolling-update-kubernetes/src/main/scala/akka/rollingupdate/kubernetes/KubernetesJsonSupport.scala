@@ -55,11 +55,7 @@ case class Pod(metadata: PodMetadata)
  * INTERNAL API
  */
 @InternalApi
-case class PodCostCustomResource(
-    metadata: Metadata,
-    spec: Spec,
-    kind: String = "PodCost",
-    apiVersion: String = "akka.io/v1")
+case class PodCostCustomResource(metadata: Metadata, spec: Spec, kind: String, apiVersion: String)
 
 /**
  * INTERNAL API
