@@ -323,7 +323,8 @@ PUTs must contain resourceVersions. Response:
 
   private def customResourceHint(crName: String): String =
     s"Path: [${pathForPodCostResource(crName)}]. Check that the CustomResourceDefinition matches the " +
-    "`akka.rollingupdate.kubernetes.custom-resource` settings api-version, kind and plural."
+    "`akka.rollingupdate.kubernetes.custom-resource` settings api-version, kind and plural, " +
+    s"and that the RBAC rules grant access to resource [${crSettings.plural}] in API group [${crSettings.group}]."
 
   private def podCostCustomResource(metadata: Metadata, spec: Spec): PodCostCustomResource =
     PodCostCustomResource(metadata, spec, kind = crSettings.kind, apiVersion = crSettings.apiVersion)
@@ -399,14 +400,13 @@ PUTs must contain resourceVersions. Response:
         case StatusCodes.Unauthorized =>
           handleUnauthorized(response)
         case unexpected =>
-          responseEntity.toStrict(settings.bodyReadTimeout).flatMap(e => Unmarshal(e).to[String]).map { body =>
-            val message =
-              s"Unexpected response from API server when creating ${crSettings.kind} StatusCode: $unexpected. " +
-              s"${customResourceHint(crName)} Body: $body"
-            // the resource type is not known by the API server, retrying will not help
-            if (unexpected == StatusCodes.NotFound) throw new PodCostClientException(message)
-            else throw new PodCostException(message)
-          }
+          responseEntity
+            .toStrict(settings.bodyReadTimeout)
+            .flatMap(e => Unmarshal(e).to[String])
+            .map(body =>
+              throw new PodCostException(
+                s"Unexpected response from API server when creating ${crSettings.kind} StatusCode: $unexpected. " +
+                s"${customResourceHint(crName)} Body: $body"))
       }
     } yield resource
   }

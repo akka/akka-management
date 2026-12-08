@@ -243,13 +243,15 @@ class KubernetesApiSpec
         }
     }
 
-    "give up with a descriptive error when the type is unknown to the API server" in {
+    "fail with a retryable, descriptive error when the type is unknown to the API server" in {
       stubFor(WireMock.any(WireMock.anyUrl()).willReturn(aResponse().withStatus(404)))
 
       val failure =
         apiWith(configuredSettings(customConfig)).readOrCreatePodCostResource("my-system").failed.futureValue
 
-      failure shouldBe a[PodCostClientException]
+      failure shouldBe a[PodCostException]
+      failure should not be a[PodCostClientException]
+      failure.getMessage should include("RBAC rules")
       failure.getMessage should include("AppPodCostPolicy")
       failure.getMessage should include("/apis/example.com/v2/namespaces/namespace-test/apppodcostpolicies/my-system")
       failure.getMessage should include("akka.rollingupdate.kubernetes.custom-resource")
@@ -275,6 +277,9 @@ class KubernetesApiSpec
         "api-version" -> "Akka.io/v1",
         "api-version" -> "akka.io /v1",
         "api-version" -> "akka.io/ v1",
+        "api-version" -> "akka/v1",
+        "api-version" -> "akka.io/1",
+        "plural" -> "1costs",
         "kind" -> "",
         "kind" -> " PodCost",
         "plural" -> "Pod_Costs"

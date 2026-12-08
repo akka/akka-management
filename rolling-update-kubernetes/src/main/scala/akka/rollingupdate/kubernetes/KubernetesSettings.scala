@@ -112,13 +112,16 @@ private[kubernetes] class CustomResourceSettings(
         throw new IllegalArgumentException(
           s"akka.rollingupdate.kubernetes.custom-resource.$setting must be $expected, was [$value]")
 
-    def isLabel(value: String): Boolean = value.length <= 63 && value.matches(label)
+    // DNS-1035 label, which unlike the labels of the group must start with a letter
+    def isDns1035Label(value: String): Boolean =
+      value.length <= 63 && value.matches("[a-z]([-a-z0-9]*[a-z0-9])?")
 
     check(
       "api-version",
       apiVersion,
-      apiVersion.contains('/') && group.length <= 253 && group.matches(s"$label(\\.$label)*") && isLabel(version),
-      "<group>/<version>, with a lowercase DNS subdomain as group and a lowercase DNS label as version"
+      apiVersion.contains('/') && group.length <= 253 && group.matches(s"$label(\\.$label)+") && isDns1035Label(
+        version),
+      "<group>/<version>, with a lowercase DNS subdomain containing a dot as group and a DNS-1035 label as version"
     )
     check(
       "kind",
@@ -126,6 +129,6 @@ private[kubernetes] class CustomResourceSettings(
       kind.length <= 63 && kind.matches("[A-Za-z]([-A-Za-z0-9]*[A-Za-z0-9])?"),
       "at most 63 letters, digits or '-', starting with a letter and not ending with '-'"
     )
-    check("plural", plural, isLabel(plural), "a lowercase DNS label")
+    check("plural", plural, isDns1035Label(plural), "a DNS-1035 label")
   }
 }
